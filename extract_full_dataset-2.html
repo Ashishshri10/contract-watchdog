@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>USAspending Full Dataset Extractor</title>
+<style>
+  :root {
+    --navy: #1F3864;
+    --slate: #44546A;
+    --bg: #F4F6F9;
+    --card: #FFFFFF;
+    --border: #E2E6EC;
+    --ok: #1E7F4F;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: #1a1a1a;
+    padding: 28px 14px 60px;
+  }
+  .wrap { max-width: 640px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 24px; }
+  h1 { color: var(--navy); font-size: 1.4rem; margin: 0 0 6px; }
+  .subtitle { color: var(--slate); font-size: 0.9rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px;
+    margin-bottom: 20px;
+    box-shadow: 0 1px 4px rgba(31, 56, 100, 0.06);
+  }
+  label { display: block; font-size: 0.82rem; font-weight: 600; color: var(--navy); margin: 14px 0 5px; }
+  label:first-child { margin-top: 0; }
+  input, textarea {
+    width: 100%;
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 0.92rem;
+    font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
+  input:focus, textarea:focus { outline: 2px solid var(--navy); outline-offset: 1px; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  .hint { color: var(--slate); font-size: 0.78rem; margin-top: 6px; }
+  button {
+    width: 100%; margin-top: 20px; padding: 12px;
+    background: var(--navy); color: #fff; border: none; border-radius: 8px;
+    font-size: 0.95rem; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: #16294a; }
+  button:disabled { background: #9aa5b5; cursor: not-allowed; }
+  .log {
+    background: #1a2233; color: #cfe0ff;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.8rem;
+    padding: 14px; border-radius: 8px; min-height: 100px;
+    white-space: pre-wrap; line-height: 1.5; max-height: 320px; overflow-y: auto;
+  }
+  .fixnote {
+    background: #EAF4EC; border: 1px solid #BFE0C6; border-radius: 8px;
+    padding: 10px 12px; font-size: 0.78rem; color: #1E7F4F; margin-bottom: 18px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Federal Contract Data Extractor</h1>
+    <div class="subtitle">Full multi-agency pull — runs entirely in your browser</div>
+  </header>
+
+  <div class="card">
+    <div class="fixnote">✓ Fixed vs. the last version: "NAICS" field name corrected, invalid fields removed, "PSC" (Product/Service Code) added as a bonus category dimension.</div>
+
+    <label for="agencies">Agencies (one per line — must match official USAspending names)</label>
+    <textarea id="agencies">Department of Homeland Security
+Department of Veterans Affairs
+General Services Administration
+National Aeronautics and Space Administration</textarea>
+    <div class="hint">Add, remove, or replace with any agencies you want covered.</div>
+
+    <div class="row">
+      <div>
+        <label for="startDate">Start date</label>
+        <input id="startDate" type="date" value="2022-01-01" />
+      </div>
+      <div>
+        <label for="endDate">End date</label>
+        <input id="endDate" type="date" value="2024-12-31" />
+      </div>
+    </div>
+
+    <label for="perAgency">Records per agency</label>
+    <input id="perAgency" type="number" value="1500" min="100" step="100" />
+    <div class="hint">4 agencies × 1,500 = ~6,000 rows total, roughly 1–2 minutes to pull.</div>
+
+    <button id="runBtn" onclick="runExtraction()">Extract Full Dataset</button>
+  </div>
+
+  <div class="card">
+    <div id="log" class="log">Set your agency list above and click "Extract Full Dataset".
+Progress for each agency will show here, then one combined CSV downloads at the end.</div>
+  </div>
+</div>
+
+<script>
+// Corrected field list — see notes above for what changed and why.
+const FIELDS = [
+  "Award ID", "Recipient Name", "Start Date", "End Date", "Award Amount",
+  "Awarding Agency", "Awarding Sub Agency", "Contract Award Type",
+  "NAICS", "PSC", "Description"
+];
+const API_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/";
+const PAGE_SIZE = 100;
+
+function log(msg) {
+  const el = document.getElementById("log");
+  el.textContent += "\n" + msg;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function fetchAgency(agencyName, startDate, endDate, targetRecords) {
+  let records = [];
+  let page = 1;
+
+  while (records.length < targetRecords) {
+    const payload = {
+      subawards: false,
+      limit: PAGE_SIZE,
+      page: page,
+      filters: {
+        award_type_codes: ["A", "B", "C", "D"],
+        time_period: [{ start_date: startDate, end_date: endDate }],
+        agencies: [{ type: "awarding", tier: "toptier", name: agencyName }]
+      },
+      fields: FIELDS
+    };
+
+    const resp = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`HTTP ${resp.status} for "${agencyName}" — ${errText.slice(0, 150)}`);
+    }
+
+    const data = await resp.json();
+    const batch = data.results || [];
+
+    if (batch.length === 0) {
+      log(`  page ${page}: no more results, stopping this agency`);
+      break;
+    }
+
+    records = records.concat(batch);
+    log(`  page ${page}: +${batch.length} (agency total: ${records.length})`);
+
+    const hasNext = data.page_metadata && data.page_metadata.hasNext;
+    if (!hasNext) break;
+
+    page += 1;
+    await new Promise((r) => setTimeout(r, 300)); // be polite to the free public API
+  }
+
+  return records.slice(0, targetRecords);
+}
+
+async function runExtraction() {
+  const btn = document.getElementById("runBtn");
+  const agencyList = document.getElementById("agencies").value
+    .split("\n").map((a) => a.trim()).filter((a) => a.length > 0);
+  const startDate = document.getElementById("startDate").value;
+  const endDate = document.getElementById("endDate").value;
+  const perAgency = parseInt(document.getElementById("perAgency").value, 10) || 1000;
+
+  document.getElementById("log").textContent = `Extracting ${agencyList.length} agencies...`;
+  btn.disabled = true;
+  btn.textContent = "Extracting...";
+
+  let allRecords = [];
+
+  try {
+    for (const agency of agencyList) {
+      log(`\n=== ${agency} ===`);
+      const records = await fetchAgency(agency, startDate, endDate, perAgency);
+      if (records.length === 0) {
+        log(`  WARNING: 0 records — check this agency's official name spelling.`);
+      }
+      allRecords = allRecords.concat(records);
+    }
+
+    if (allRecords.length === 0) {
+      log("\nNo records came back at all across any agency. Double-check the names against USAspending's official agency list.");
+    } else {
+      downloadCSV(allRecords);
+      log(`\nDone. ${allRecords.length} total records across ${agencyList.length} agencies downloaded as full_contracts.csv.`);
+    }
+  } catch (err) {
+    log(`\nERROR: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Extract Full Dataset";
+  }
+}
+
+function flattenRecord(record) {
+  // Some fields (like NAICS, PSC) come back as nested objects, e.g. {code: "...", description: "..."}.
+  // Split those into their own "Field: subkey" columns instead of stringifying the whole object.
+  const flat = {};
+  for (const [key, val] of Object.entries(record)) {
+    if (val !== null && typeof val === "object" && !Array.isArray(val)) {
+      for (const [subKey, subVal] of Object.entries(val)) {
+        flat[`${key}: ${subKey}`] = subVal;
+      }
+    } else if (Array.isArray(val)) {
+      flat[key] = val.join("; ");
+    } else {
+      flat[key] = val;
+    }
+  }
+  return flat;
+}
+
+function downloadCSV(rawRecords) {
+  const records = rawRecords.map(flattenRecord);
+
+  const headerSet = new Set();
+  records.forEach((r) => Object.keys(r).forEach((k) => headerSet.add(k)));
+  const headers = Array.from(headerSet);
+  const csvRows = [headers.join(",")];
+
+  for (const row of records) {
+    const values = headers.map((h) => {
+      let val = row[h] === null || row[h] === undefined ? "" : String(row[h]);
+      val = val.replace(/"/g, '""');
+      if (val.includes(",") || val.includes('"') || val.includes("\n")) {
+        val = `"${val}"`;
+      }
+      return val;
+    });
+    csvRows.push(values.join(","));
+  }
+
+  const csvContent = csvRows.join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "full_contracts.csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+</script>
+</body>
+</html>
